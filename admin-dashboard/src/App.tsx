@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { AuditLogItem, CompanyPolicy, DeviceItem } from "./api";
 
 type Tab = "devices" | "users" | "audit" | "policies" | "installers";
@@ -17,6 +17,27 @@ interface UserItem {
 
 const DEFAULT_WORKER_URL = "https://aegis-rmm-signaling.221202053-pet.workers.dev";
 const DOWNLOAD_PORTAL_URL = "https://aegis-rmm-downloads.pages.dev";
+
+const ICE_SERVERS: RTCIceServer[] = [
+  { urls: "stun:stun.cloudflare.com:3478" },
+  { urls: "stun:stun.l.google.com:19302" },
+];
+
+/** Wait until WebRTC ICE gathering finishes (max 3.5s) so SDP contains all candidates. */
+function waitForIceGathering(pc: RTCPeerConnection): Promise<void> {
+  if (pc.iceGatheringState === "complete") return Promise.resolve();
+  return new Promise((resolve) => {
+    const timer = window.setTimeout(resolve, 3500);
+    const check = () => {
+      if (pc.iceGatheringState === "complete") {
+        window.clearTimeout(timer);
+        pc.removeEventListener("icegatheringstatechange", check);
+        resolve();
+      }
+    };
+    pc.addEventListener("icegatheringstatechange", check);
+  });
+}
 
 export default function App() {
   const [workerUrl, setWorkerUrl] = useState<string>(
@@ -37,9 +58,21 @@ export default function App() {
   const [authMode, setAuthMode] = useState<AuthMode>("quick");
   const [quickCode, setQuickCode] = useState("");
   const [quickHostToken, setQuickHostToken] = useState("");
+  const [quickViewerToken, setQuickViewerToken] = useState("");
   const [quickJoinCode, setQuickJoinCode] = useState("");
   const [quickStatus, setQuickStatus] = useState("");
-  const [quickIncomingViewer, setQuickIncomingViewer] = useState<string | null>(null);
+  const [quickIncomingViewer, setQuickIncomingViewer] = useState<{
+    viewer_name: string;
+    sdp_offer: string;
+  } | null>(null);
+  const [quickRole, setQuickRole] = useState<"idle" | "host" | "viewer">("idle");
+  const [quickConnected, setQuickConnected] = useState(false);
+
+  const pcRef = useRef<RTCPeerConnection | null>(null);
+  const localStreamRef = useRef<MediaStream | null>(null);
+  const remoteVideoRef = useRef<HTMLVideoElement | null>(null);
+  const pollTimerRef = useRef<number | null>(null);
+
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [displayName, setDisplayName] = useState("");
@@ -59,6 +92,31 @@ export default function App() {
   const [statusMsg, setStatusMsg] = useState<string>("Connected to Cloudflare Worker");
 
   const apiBase = workerUrl.replace(/\/$/, "");
+
+  const cleanupQuickWebRtc = () => {
+    if (pollTimerRef.current) {
+      window.clearInterval(pollTimerRef.current);
+      pollTimerRef.current = null;
+    }
+    if (pcRef.current) {
+      pcRef.current.close();
+      pcRef.current = null;
+    }
+    if (localStreamRef.current) {
+      localStreamRef.current.getTracks().forEach((t) => t.stop());
+      localStreamRef.current = null;
+    }
+    if (remoteVideoRef.current) {
+      remoteVideoRef.current.srcObject = null;
+    }
+    setQuickConnected(false);
+    setQuickIncomingViewer(null);
+    setQuickRole("idle");
+  };
+
+  useEffect(() => {
+    return () => cleanupQuickWebRtc();
+  }, []);
 
   const checkEndpointStatus = async (urlToCheck = apiBase) => {
     try {
@@ -84,6 +142,228 @@ export default function App() {
     checkEndpointStatus();
   }, []);
 
+  // =========================================================================
+  // Quick Support (Real WebRTC P2P Screen Sharing — No Login Required)
+  // =========================================================================
+  const handleGenerateQuickCode = async () => {
+    cleanupQuickWebRtc();
+    setQuickStatus("Requesting screen share permission...");
+    try {
+      // Capture screen via browser WebRTC getDisplayMedia
+      const stream = await navigator.mediaDevices.getDisplayMedia({
+        video: { frameRate: 30 },
+        audio: false,
+      });
+      localStreamRef.current = stream;
+
+      const randKey = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32))));
+      const res = await fetch(`${apiBase}/api/quick/create`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          host_name: navigator.platform || "Web Host",
+          os_type: /Android/i.test(navigator.userAgent) ? "android" : "windows",
+          host_ed25519_pub: randKey,
+          host_x25519_pub: randKey,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+
+      setQuickCode(data.code);
+      setQuickHostToken(data.host_token);
+      setQuickRole("host");
+      setQuickStatus("Waiting for helper to enter your 9-digit code (auto-checking every 2s)...");
+
+      // Auto-poll every 2 seconds for incoming viewer connection request
+      pollTimerRef.current = window.setInterval(async () => {
+        try {
+          const pollRes = await fetch(`${apiBase}/api/quick/${data.code}/poll`, {
+            headers: { "X-Host-Token": data.host_token },
+          });
+          if (!pollRes.ok) return;
+          const pollData = await pollRes.json();
+          if (pollData.status === "pending_consent" && pollData.sdp_offer) {
+            if (pollTimerRef.current) {
+              window.clearInterval(pollTimerRef.current);
+              pollTimerRef.current = null;
+            }
+            setQuickIncomingViewer({
+              viewer_name: pollData.viewer_name || "Remote Helper",
+              sdp_offer: pollData.sdp_offer,
+            });
+            setQuickStatus(`Incoming connection from ${pollData.viewer_name || "Remote Helper"}! Click Accept to share screen.`);
+          }
+        } catch {}
+      }, 2000);
+    } catch (e) {
+      cleanupQuickWebRtc();
+      setQuickStatus(`Could not start Host share: ${(e as Error).message}`);
+    }
+  };
+
+  const handleQuickDecision = async (approved: boolean) => {
+    if (!quickCode || !quickHostToken) return;
+    try {
+      if (!approved) {
+        await fetch(`${apiBase}/api/quick/${quickCode}/decision`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "X-Host-Token": quickHostToken },
+          body: JSON.stringify({ approved: false }),
+        });
+        cleanupQuickWebRtc();
+        setQuickCode("");
+        setQuickHostToken("");
+        setQuickStatus("Session rejected & 9-digit code destroyed.");
+        return;
+      }
+
+      if (!quickIncomingViewer || !localStreamRef.current) {
+        setQuickStatus("Missing screen stream or viewer offer.");
+        return;
+      }
+
+      setQuickStatus("Establishing P2P WebRTC E2EE tunnel...");
+      const pc = new RTCPeerConnection({ iceServers: ICE_SERVERS });
+      pcRef.current = pc;
+
+      localStreamRef.current.getTracks().forEach((track) => {
+        pc.addTrack(track, localStreamRef.current!);
+      });
+
+      pc.onconnectionstatechange = () => {
+        if (pc.connectionState === "connected") {
+          setQuickConnected(true);
+          setQuickStatus("LIVE P2P Screen Sharing Active (WebRTC DTLS-SRTP Encrypted)!");
+        } else if (pc.connectionState === "disconnected" || pc.connectionState === "failed") {
+          setQuickStatus(`Connection ${pc.connectionState}`);
+        }
+      };
+
+      await pc.setRemoteDescription({ type: "offer", sdp: quickIncomingViewer.sdp_offer });
+      const answer = await pc.createAnswer();
+      await pc.setLocalDescription(answer);
+      await waitForIceGathering(pc);
+
+      const res = await fetch(`${apiBase}/api/quick/${quickCode}/decision`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Host-Token": quickHostToken },
+        body: JSON.stringify({
+          approved: true,
+          sdp_answer: pc.localDescription?.sdp,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+
+      setQuickIncomingViewer(null);
+      setQuickConnected(true);
+      setQuickStatus("Accepted! Streaming screen live to helper via WebRTC P2P.");
+    } catch (e) {
+      setQuickStatus(`Decision error: ${(e as Error).message}`);
+    }
+  };
+
+  const handleJoinQuickCode = async (e: React.FormEvent) => {
+    e.preventDefault();
+    cleanupQuickWebRtc();
+    setQuickStatus("Creating WebRTC P2P Offer & connecting to 9-digit code...");
+    try {
+      const pc = new RTCPeerConnection({ iceServers: ICE_SERVERS });
+      pcRef.current = pc;
+
+      // Receive-only video transceiver for viewing remote Host screen
+      pc.addTransceiver("video", { direction: "recvonly" });
+
+      pc.ontrack = (ev) => {
+        if (remoteVideoRef.current && ev.streams[0]) {
+          remoteVideoRef.current.srcObject = ev.streams[0];
+          remoteVideoRef.current.play().catch(() => {});
+        }
+      };
+
+      pc.onconnectionstatechange = () => {
+        if (pc.connectionState === "connected") {
+          setQuickConnected(true);
+          setQuickStatus("LIVE! Viewing remote screen via encrypted WebRTC P2P.");
+        }
+      };
+
+      const offer = await pc.createOffer();
+      await pc.setLocalDescription(offer);
+      await waitForIceGathering(pc);
+
+      const randKey = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32))));
+      const res = await fetch(`${apiBase}/api/quick/join`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          code: quickJoinCode,
+          viewer_name: "Remote Helper",
+          viewer_x25519_pub: randKey,
+          sdp_offer: pc.localDescription?.sdp,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+
+      setQuickCode(data.code);
+      setQuickViewerToken(data.viewer_token);
+      setQuickRole("viewer");
+      setQuickStatus(`Connected to ${data.host_name} (${data.code})! Waiting for Host to click Accept...`);
+
+      // Auto-poll every 2 seconds until Host accepts and provides SDP Answer
+      pollTimerRef.current = window.setInterval(async () => {
+        try {
+          const pollRes = await fetch(`${apiBase}/api/quick/${data.code}/poll`, {
+            headers: { "X-Viewer-Token": data.viewer_token },
+          });
+          if (pollRes.status === 404) {
+            cleanupQuickWebRtc();
+            setQuickStatus("Host rejected or closed the session.");
+            return;
+          }
+          if (!pollRes.ok) return;
+          const pollData = await pollRes.json();
+          if (pollData.status === "active" && pollData.sdp_answer && pcRef.current) {
+            if (pollTimerRef.current) {
+              window.clearInterval(pollTimerRef.current);
+              pollTimerRef.current = null;
+            }
+            await pcRef.current.setRemoteDescription({
+              type: "answer",
+              sdp: pollData.sdp_answer,
+            });
+            setQuickConnected(true);
+            setQuickStatus("Host accepted! Receiving live encrypted screen stream...");
+          }
+        } catch {}
+      }, 2000);
+    } catch (err) {
+      cleanupQuickWebRtc();
+      setQuickStatus(`Join failed: ${(err as Error).message}`);
+    }
+  };
+
+  const handleCloseQuickSession = async () => {
+    if (quickCode) {
+      const headers: Record<string, string> = {};
+      if (quickHostToken) headers["X-Host-Token"] = quickHostToken;
+      if (quickViewerToken) headers["X-Viewer-Token"] = quickViewerToken;
+      try {
+        await fetch(`${apiBase}/api/quick/${quickCode}/close`, { method: "POST", headers });
+      } catch {}
+    }
+    cleanupQuickWebRtc();
+    setQuickCode("");
+    setQuickHostToken("");
+    setQuickViewerToken("");
+    setQuickStatus("Session ended & 9-digit code destroyed.");
+  };
+
+  // =========================================================================
+  // Enterprise Auth & D1 Console Helpers
+  // =========================================================================
   const authFetch = async <T,>(path: string, init?: RequestInit): Promise<T> => {
     const res = await fetch(`${apiBase}${path}`, {
       ...init,
@@ -141,94 +421,6 @@ export default function App() {
   useEffect(() => {
     if (accessToken) loadDashboardData();
   }, [accessToken]);
-
-  const handleGenerateQuickCode = async () => {
-    setQuickStatus("Generating 9-digit E2EE Quick Support code...");
-    try {
-      const randKey = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32))));
-      const res = await fetch(`${apiBase}/api/quick/create`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          host_name: navigator.platform || "Desktop Browser",
-          os_type: /Android/i.test(navigator.userAgent) ? "android" : "windows",
-          host_ed25519_pub: randKey,
-          host_x25519_pub: randKey,
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
-      setQuickCode(data.code);
-      setQuickHostToken(data.host_token);
-      setQuickIncomingViewer(null);
-      setQuickStatus("Share this 9-digit code with your helper (expires in 10 mins).");
-    } catch (e) {
-      setQuickStatus(`Error: ${(e as Error).message}`);
-    }
-  };
-
-  const handlePollQuickHost = async () => {
-    if (!quickCode || !quickHostToken) return;
-    try {
-      const res = await fetch(`${apiBase}/api/quick/${quickCode}/poll`, {
-        headers: { "X-Host-Token": quickHostToken },
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
-      if (data.status === "pending_consent") {
-        setQuickIncomingViewer(data.viewer_name || "Remote Helper");
-        setQuickStatus(`Incoming request from ${data.viewer_name || "Remote Helper"}! Click Accept or Reject.`);
-      } else {
-        setQuickStatus(`Status: ${data.status} (waiting for helper to enter code)`);
-      }
-    } catch (e) {
-      setQuickStatus(`Poll error: ${(e as Error).message}`);
-    }
-  };
-
-  const handleQuickDecision = async (approved: boolean) => {
-    if (!quickCode || !quickHostToken) return;
-    try {
-      const res = await fetch(`${apiBase}/api/quick/${quickCode}/decision`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json", "X-Host-Token": quickHostToken },
-        body: JSON.stringify({ approved, sdp_answer: approved ? "v=0\r\n" : undefined }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
-      setQuickIncomingViewer(null);
-      setQuickStatus(approved ? "Session ACCEPTED! E2EE P2P tunnel active." : "Session REJECTED & 9-digit code destroyed.");
-      if (!approved) {
-        setQuickCode("");
-        setQuickHostToken("");
-      }
-    } catch (e) {
-      setQuickStatus(`Decision error: ${(e as Error).message}`);
-    }
-  };
-
-  const handleJoinQuickCode = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setQuickStatus("Connecting to 9-digit Quick Support code...");
-    try {
-      const randKey = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32))));
-      const res = await fetch(`${apiBase}/api/quick/join`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          code: quickJoinCode,
-          viewer_name: "Quick Helper",
-          viewer_x25519_pub: randKey,
-          sdp_offer: "v=0\r\n",
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
-      setQuickStatus(`Connected to ${data.host_name} (${data.code})! Waiting for Host to click Accept...`);
-    } catch (err) {
-      setQuickStatus(`Join failed: ${(err as Error).message}`);
-    }
-  };
 
   const handleBootstrap = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -346,16 +538,23 @@ export default function App() {
     document.documentElement.classList.toggle("light", next);
   };
 
-  // Unauthenticated BYOC Login / Bootstrap Screen
+  // Unauthenticated Portal: Quick Support (Real WebRTC!) + Enterprise Login/Bootstrap
   if (!accessToken) {
     return (
       <div style={{ minHeight: "100vh", display: "grid", placeItems: "center", padding: 24 }}>
-        <div className="card" style={{ width: "100%", maxWidth: 460, padding: 26 }}>
+        <div
+          className="card"
+          style={{
+            width: "100%",
+            maxWidth: quickRole === "viewer" && quickConnected ? 960 : 520,
+            padding: 26,
+          }}
+        >
           <div className="brand" style={{ padding: 0, marginBottom: 18 }}>
             <div className="brand-mark">A</div>
             <div>
-              <div className="brand-title">Aegis RMM — Zero-Trust Admin</div>
-              <div className="brand-sub">Stateless BYOC Portal (Direct to your Cloudflare Worker)</div>
+              <div className="brand-title">Aegis RMM — Zero-Trust Remote Desktop</div>
+              <div className="brand-sub">Quick Support (WebRTC P2P) &amp; Stateless BYOC Admin</div>
             </div>
           </div>
 
@@ -405,46 +604,99 @@ export default function App() {
 
           {authMode === "quick" ? (
             <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
-              <div style={{ padding: 14, borderRadius: 10, background: "var(--bg-card-elevated)", border: "1px solid var(--border-strong)" }}>
-                <div className="stat-label">รับความช่วยเหลือ (Host — สร้างรหัส 9 หลัก)</div>
-                {quickCode ? (
+              {/* Live Remote Video Viewport for Viewer */}
+              <div
+                style={{
+                  display: quickRole === "viewer" ? "block" : "none",
+                  borderRadius: 10,
+                  overflow: "hidden",
+                  border: "1px solid var(--border-strong)",
+                  background: "#000",
+                }}
+              >
+                <video
+                  ref={remoteVideoRef}
+                  autoPlay
+                  playsInline
+                  controls
+                  style={{ width: "100%", maxHeight: 540, display: "block" }}
+                />
+              </div>
+
+              <div
+                style={{
+                  padding: 14,
+                  borderRadius: 10,
+                  background: "var(--bg-card-elevated)",
+                  border: "1px solid var(--border-strong)",
+                }}
+              >
+                <div className="stat-label">แชร์หน้าจอให้เพื่อนดู (Host — สร้างรหัส 9 หลัก)</div>
+                {quickCode && quickRole === "host" ? (
                   <div>
-                    <div className="mono" style={{ fontSize: 26, fontWeight: 700, letterSpacing: "0.08em", color: "#60a5fa", margin: "6px 0" }}>
+                    <div
+                      className="mono"
+                      style={{
+                        fontSize: 28,
+                        fontWeight: 700,
+                        letterSpacing: "0.08em",
+                        color: "#60a5fa",
+                        margin: "6px 0",
+                      }}
+                    >
                       {quickCode}
                     </div>
-                    <div style={{ display: "flex", gap: 8, marginTop: 8 }}>
-                      <button className="btn btn-primary" type="button" onClick={handlePollQuickHost}>
-                        Check Incoming Request
-                      </button>
-                      <button className="btn btn-danger" type="button" onClick={() => handleQuickDecision(false)}>
-                        Destroy Code
-                      </button>
-                    </div>
                     {quickIncomingViewer && (
-                      <div style={{ marginTop: 10, padding: 10, borderRadius: 8, background: "rgba(245,158,11,0.12)", border: "1px solid rgba(245,158,11,0.4)" }}>
-                        <div style={{ fontSize: 13, fontWeight: 600, marginBottom: 8 }}>
-                          {quickIncomingViewer} requests E2EE control
+                      <div
+                        style={{
+                          marginTop: 10,
+                          padding: 12,
+                          borderRadius: 8,
+                          background: "rgba(245,158,11,0.14)",
+                          border: "1px solid rgba(245,158,11,0.45)",
+                        }}
+                      >
+                        <div style={{ fontSize: 13.5, fontWeight: 600, marginBottom: 8 }}>
+                          {quickIncomingViewer.viewer_name} ขอเชื่อมต่อดูหน้าจอของคุณ (WebRTC P2P)
                         </div>
                         <div style={{ display: "flex", gap: 8 }}>
-                          <button className="btn btn-primary" type="button" onClick={() => handleQuickDecision(true)}>
-                            Accept
+                          <button
+                            className="btn btn-primary"
+                            type="button"
+                            onClick={() => handleQuickDecision(true)}
+                          >
+                            Accept &amp; Share Screen
                           </button>
-                          <button className="btn btn-danger" type="button" onClick={() => handleQuickDecision(false)}>
+                          <button
+                            className="btn btn-danger"
+                            type="button"
+                            onClick={() => handleQuickDecision(false)}
+                          >
                             Reject
                           </button>
                         </div>
                       </div>
                     )}
+                    <div style={{ display: "flex", gap: 8, marginTop: 10 }}>
+                      <button className="btn btn-danger" type="button" onClick={handleCloseQuickSession}>
+                        End Session &amp; Destroy Code
+                      </button>
+                    </div>
                   </div>
                 ) : (
-                  <button className="btn btn-primary" type="button" style={{ width: "100%", justifyContent: "center" }} onClick={handleGenerateQuickCode}>
-                    Generate 9-Digit Quick Support Code
+                  <button
+                    className="btn btn-primary"
+                    type="button"
+                    style={{ width: "100%", justifyContent: "center" }}
+                    onClick={handleGenerateQuickCode}
+                  >
+                    Share My Screen &amp; Generate 9-Digit Code
                   </button>
                 )}
               </div>
 
               <form onSubmit={handleJoinQuickCode} style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-                <div className="stat-label">ควบคุมเครื่องเพื่อน (Viewer — กรอกรหัส 9 หลัก)</div>
+                <div className="stat-label">เชื่อมต่อดูหน้าจอเพื่อน (Viewer — กรอกรหัส 9 หลัก)</div>
                 <div style={{ display: "flex", gap: 8 }}>
                   <input
                     className="input mono"
@@ -457,6 +709,11 @@ export default function App() {
                   <button className="btn btn-primary" type="submit">
                     Connect
                   </button>
+                  {quickRole === "viewer" && (
+                    <button className="btn btn-danger" type="button" onClick={handleCloseQuickSession}>
+                      Disconnect
+                    </button>
+                  )}
                 </div>
               </form>
 
@@ -465,90 +722,88 @@ export default function App() {
               )}
             </div>
           ) : (
-          <form
-            onSubmit={
-              authMode === "bootstrap"
-                ? handleBootstrap
-                : authMode === "register"
-                ? handleRegister
-                : handleLogin
-            }
-            style={{ display: "flex", flexDirection: "column", gap: 12 }}
-          >
-            {authMode === "bootstrap" && (
-              <>
+            <form
+              onSubmit={
+                authMode === "bootstrap"
+                  ? handleBootstrap
+                  : authMode === "register"
+                  ? handleRegister
+                  : handleLogin
+              }
+              style={{ display: "flex", flexDirection: "column", gap: 12 }}
+            >
+              {authMode === "bootstrap" && (
+                <>
+                  <input
+                    className="input"
+                    placeholder="Organization Name"
+                    value={companyName}
+                    onChange={(e) => setCompanyName(e.target.value)}
+                    required
+                  />
+                  <input
+                    className="input"
+                    placeholder="Admin Display Name"
+                    value={displayName}
+                    onChange={(e) => setDisplayName(e.target.value)}
+                  />
+                </>
+              )}
+              {authMode === "register" && (
                 <input
                   className="input"
-                  placeholder="Organization Name"
-                  value={companyName}
-                  onChange={(e) => setCompanyName(e.target.value)}
-                  required
-                />
-                <input
-                  className="input"
-                  placeholder="Admin Display Name"
+                  placeholder="Display Name"
                   value={displayName}
                   onChange={(e) => setDisplayName(e.target.value)}
+                  required
                 />
-              </>
-            )}
-            {authMode === "register" && (
+              )}
               <input
                 className="input"
-                placeholder="Display Name"
-                value={displayName}
-                onChange={(e) => setDisplayName(e.target.value)}
+                type="email"
+                placeholder="Email Address"
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
                 required
               />
-            )}
-            <input
-              className="input"
-              type="email"
-              placeholder="Email Address"
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              required
-            />
-            <input
-              className="input"
-              type="password"
-              placeholder="Password (min 12 chars)"
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              required
-            />
-            {authMode === "login" && orgStatus.enforce_2fa && (
               <input
-                className="input mono"
-                placeholder="6-Digit TOTP 2FA Code"
-                value={totpCode}
-                onChange={(e) => setTotpCode(e.target.value)}
+                className="input"
+                type="password"
+                placeholder="Password (min 12 chars)"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
                 required
               />
-            )}
-            {authMode === "bootstrap" && (
-              <label style={{ fontSize: 12.5, color: "var(--text-secondary)", display: "flex", gap: 8 }}>
+              {authMode === "login" && orgStatus.enforce_2fa && (
                 <input
-                  type="checkbox"
-                  checked={enforce2faBootstrap}
-                  onChange={(e) => setEnforce2faBootstrap(e.target.checked)}
+                  className="input mono"
+                  placeholder="6-Digit TOTP 2FA Code"
+                  value={totpCode}
+                  onChange={(e) => setTotpCode(e.target.value)}
+                  required
                 />
-                Enforce TOTP 2FA immediately on first login
-              </label>
-            )}
-            <button className="btn btn-primary" type="submit" style={{ justifyContent: "center" }}>
-              {authMode === "bootstrap"
-                ? "Initialize Organization & Create Super Admin"
-                : authMode === "register"
-                ? "Submit Registration"
-                : "Sign In to Cloudflare D1"}
-            </button>
-          </form>
+              )}
+              {authMode === "bootstrap" && (
+                <label style={{ fontSize: 12.5, color: "var(--text-secondary)", display: "flex", gap: 8 }}>
+                  <input
+                    type="checkbox"
+                    checked={enforce2faBootstrap}
+                    onChange={(e) => setEnforce2faBootstrap(e.target.checked)}
+                  />
+                  Enforce TOTP 2FA immediately on first login
+                </label>
+              )}
+              <button className="btn btn-primary" type="submit" style={{ justifyContent: "center" }}>
+                {authMode === "bootstrap"
+                  ? "Initialize Organization & Create Super Admin"
+                  : authMode === "register"
+                  ? "Submit Registration"
+                  : "Sign In to Cloudflare D1"}
+              </button>
+            </form>
           )}
 
-          {authMsg && (
-            <div style={{ marginTop: 12, fontSize: 12.5, color: "#93c5fd" }}>{authMsg}</div>
-          )}
+          {authMsg && <div style={{ marginTop: 12, fontSize: 12.5, color: "#93c5fd" }}>{authMsg}</div>}
           {totpSetupInfo && (
             <pre
               className="mono"
@@ -566,11 +821,22 @@ export default function App() {
             </pre>
           )}
 
-          <div style={{ marginTop: 18, paddingTop: 14, borderTop: "1px solid var(--border-subtle)", display: "flex", justifyContent: "space-between", fontSize: 12.5 }}>
+          <div
+            style={{
+              marginTop: 18,
+              paddingTop: 14,
+              borderTop: "1px solid var(--border-subtle)",
+              display: "flex",
+              justifyContent: "space-between",
+              fontSize: 12.5,
+            }}
+          >
             <a href={DOWNLOAD_PORTAL_URL} style={{ color: "#60a5fa", textDecoration: "none" }}>
               ← Download .EXE / .APK
             </a>
-            <span className="mono" style={{ color: "var(--text-muted)" }}>Zero-Knowledge BYOC</span>
+            <span className="mono" style={{ color: "var(--text-muted)" }}>
+              WebRTC P2P · Zero-Knowledge
+            </span>
           </div>
         </div>
       </div>
@@ -592,11 +858,11 @@ export default function App() {
 
         <nav className="nav">
           <button className={`nav-btn ${tab === "devices" ? "active" : ""}`} onClick={() => setTab("devices")}>
-            <span>Devices & Sessions</span>
+            <span>Devices &amp; Sessions</span>
             <span className="mono">{devices.length}</span>
           </button>
           <button className={`nav-btn ${tab === "users" ? "active" : ""}`} onClick={() => setTab("users")}>
-            <span>Users & Approval</span>
+            <span>Users &amp; Approval</span>
             <span className="mono">{users.length}</span>
           </button>
           <button className={`nav-btn ${tab === "audit" ? "active" : ""}`} onClick={() => setTab("audit")}>
@@ -615,9 +881,11 @@ export default function App() {
           <div style={{ fontWeight: 600, color: "var(--text-primary)", marginBottom: 4 }}>
             {currentUser?.email || "Authenticated"}
           </div>
-          <div className="mono" style={{ marginBottom: 8 }}>{currentUser?.role || "admin"}</div>
+          <div className="mono" style={{ marginBottom: 8 }}>
+            {currentUser?.role || "admin"}
+          </div>
           <button className="btn btn-danger" style={{ width: "100%", justifyContent: "center" }} onClick={handleLogout}>
-            Sign Out & Revoke JWT
+            Sign Out &amp; Revoke JWT
           </button>
         </div>
       </aside>
@@ -672,7 +940,9 @@ export default function App() {
             <section className="card">
               <div className="card-header">
                 <div className="card-title">Enrolled Endpoints (Cloudflare D1)</div>
-                <span className="mono" style={{ color: "var(--text-muted)" }}>POST /api/devices/enroll</span>
+                <span className="mono" style={{ color: "var(--text-muted)" }}>
+                  POST /api/devices/enroll
+                </span>
               </div>
               {devices.length === 0 ? (
                 <p style={{ color: "var(--text-secondary)" }}>
@@ -695,11 +965,19 @@ export default function App() {
                         <tr key={d.device_uuid}>
                           <td>
                             <div style={{ fontWeight: 600 }}>{d.hostname}</div>
-                            <div className="mono" style={{ color: "var(--text-muted)" }}>{d.device_uuid}</div>
+                            <div className="mono" style={{ color: "var(--text-muted)" }}>
+                              {d.device_uuid}
+                            </div>
                           </td>
-                          <td>{d.os_type.toUpperCase()} ({d.os_version})</td>
-                          <td><span className={`badge ${d.status === "online" ? "online" : "offline"}`}>{d.status}</span></td>
-                          <td className="mono">{d.public_ip} / {d.local_ip}</td>
+                          <td>
+                            {d.os_type.toUpperCase()} ({d.os_version})
+                          </td>
+                          <td>
+                            <span className={`badge ${d.status === "online" ? "online" : "offline"}`}>{d.status}</span>
+                          </td>
+                          <td className="mono">
+                            {d.public_ip} / {d.local_ip}
+                          </td>
                           <td className="mono">{d.ed25519_public_key.slice(0, 18)}…</td>
                         </tr>
                       ))}
@@ -713,7 +991,7 @@ export default function App() {
           {tab === "users" && (
             <section className="card">
               <div className="card-header">
-                <div className="card-title">Organization Users & Pending Approvals</div>
+                <div className="card-title">Organization Users &amp; Pending Approvals</div>
               </div>
               <div className="table-wrap">
                 <table>
@@ -735,7 +1013,11 @@ export default function App() {
                         </td>
                         <td className="mono">{u.role}</td>
                         <td>
-                          <span className={`badge ${u.status === "active" ? "online" : u.status === "pending" ? "warning" : "danger"}`}>
+                          <span
+                            className={`badge ${
+                              u.status === "active" ? "online" : u.status === "pending" ? "warning" : "danger"
+                            }`}
+                          >
                             {u.status}
                           </span>
                         </td>
@@ -788,10 +1070,28 @@ export default function App() {
                     {auditLogs.map((log) => (
                       <tr key={log.seq}>
                         <td className="mono">#{log.seq}</td>
-                        <td className="mono" style={{ fontWeight: 600 }}>{log.action}</td>
-                        <td className="mono">{log.target_type}:{log.target_id.slice(0, 10)}</td>
-                        <td><span className={`badge ${log.severity === "critical" ? "danger" : log.severity === "warning" ? "warning" : "online"}`}>{log.severity}</span></td>
-                        <td className="mono">{log.prev_hash.slice(0, 8)}… → {log.entry_hash.slice(0, 8)}…</td>
+                        <td className="mono" style={{ fontWeight: 600 }}>
+                          {log.action}
+                        </td>
+                        <td className="mono">
+                          {log.target_type}:{log.target_id.slice(0, 10)}
+                        </td>
+                        <td>
+                          <span
+                            className={`badge ${
+                              log.severity === "critical"
+                                ? "danger"
+                                : log.severity === "warning"
+                                ? "warning"
+                                : "online"
+                            }`}
+                          >
+                            {log.severity}
+                          </span>
+                        </td>
+                        <td className="mono">
+                          {log.prev_hash.slice(0, 8)}… → {log.entry_hash.slice(0, 8)}…
+                        </td>
                         <td className="mono">{log.created_at}</td>
                       </tr>
                     ))}
@@ -855,13 +1155,22 @@ export default function App() {
             <section className="card">
               <div className="card-header">
                 <div className="card-title">Download Center (Cloudflare R2 Global Edge)</div>
-                <a href={DOWNLOAD_PORTAL_URL} target="_blank" className="btn btn-primary" style={{ textDecoration: "none" }}>
+                <a
+                  href={DOWNLOAD_PORTAL_URL}
+                  target="_blank"
+                  className="btn btn-primary"
+                  style={{ textDecoration: "none" }}
+                >
                   Open Download Portal →
                 </a>
               </div>
               <p style={{ color: "var(--text-secondary)" }}>
-                Distribute Windows <code>Aegis-RMM-Setup.exe</code> and Android <code>Aegis-RMM-Android.apk</code> directly from your Cloudflare R2 bucket via{" "}
-                <a href={DOWNLOAD_PORTAL_URL} style={{ color: "#60a5fa" }}>{DOWNLOAD_PORTAL_URL}</a>.
+                Distribute Windows <code>Aegis-RMM-Setup.exe</code> and Android <code>Aegis-RMM-Android.apk</code>{" "}
+                directly from your Cloudflare R2 bucket via{" "}
+                <a href={DOWNLOAD_PORTAL_URL} style={{ color: "#60a5fa" }}>
+                  {DOWNLOAD_PORTAL_URL}
+                </a>
+                .
               </p>
             </section>
           )}
