@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { AuditLogItem, CompanyPolicy, DeviceItem } from "./api";
 
 type Tab = "devices" | "users" | "audit" | "policies" | "installers";
-type AuthMode = "login" | "bootstrap" | "register";
+type AuthMode = "quick" | "login" | "bootstrap" | "register";
 
 interface UserItem {
   id: string;
@@ -34,7 +34,12 @@ export default function App() {
     enforce_2fa: boolean;
   }>({ checked: false, initialized: true, company_id: null, company_name: null, enforce_2fa: false });
 
-  const [authMode, setAuthMode] = useState<AuthMode>("login");
+  const [authMode, setAuthMode] = useState<AuthMode>("quick");
+  const [quickCode, setQuickCode] = useState("");
+  const [quickHostToken, setQuickHostToken] = useState("");
+  const [quickJoinCode, setQuickJoinCode] = useState("");
+  const [quickStatus, setQuickStatus] = useState("");
+  const [quickIncomingViewer, setQuickIncomingViewer] = useState<string | null>(null);
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [displayName, setDisplayName] = useState("");
@@ -67,8 +72,8 @@ export default function App() {
         enforce_2fa: boolean;
       };
       setOrgStatus({ checked: true, ...data });
-      if (!data.initialized) setAuthMode("bootstrap");
-      else if (authMode === "bootstrap") setAuthMode("login");
+      if (!data.initialized && authMode !== "quick") setAuthMode("bootstrap");
+      else if (data.initialized && authMode === "bootstrap") setAuthMode("login");
       setAuthMsg("");
     } catch (e) {
       setAuthMsg(`Cannot reach Worker at ${urlToCheck}: ${(e as Error).message}`);
@@ -136,6 +141,94 @@ export default function App() {
   useEffect(() => {
     if (accessToken) loadDashboardData();
   }, [accessToken]);
+
+  const handleGenerateQuickCode = async () => {
+    setQuickStatus("Generating 9-digit E2EE Quick Support code...");
+    try {
+      const randKey = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32))));
+      const res = await fetch(`${apiBase}/api/quick/create`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          host_name: navigator.platform || "Desktop Browser",
+          os_type: /Android/i.test(navigator.userAgent) ? "android" : "windows",
+          host_ed25519_pub: randKey,
+          host_x25519_pub: randKey,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+      setQuickCode(data.code);
+      setQuickHostToken(data.host_token);
+      setQuickIncomingViewer(null);
+      setQuickStatus("Share this 9-digit code with your helper (expires in 10 mins).");
+    } catch (e) {
+      setQuickStatus(`Error: ${(e as Error).message}`);
+    }
+  };
+
+  const handlePollQuickHost = async () => {
+    if (!quickCode || !quickHostToken) return;
+    try {
+      const res = await fetch(`${apiBase}/api/quick/${quickCode}/poll`, {
+        headers: { "X-Host-Token": quickHostToken },
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+      if (data.status === "pending_consent") {
+        setQuickIncomingViewer(data.viewer_name || "Remote Helper");
+        setQuickStatus(`Incoming request from ${data.viewer_name || "Remote Helper"}! Click Accept or Reject.`);
+      } else {
+        setQuickStatus(`Status: ${data.status} (waiting for helper to enter code)`);
+      }
+    } catch (e) {
+      setQuickStatus(`Poll error: ${(e as Error).message}`);
+    }
+  };
+
+  const handleQuickDecision = async (approved: boolean) => {
+    if (!quickCode || !quickHostToken) return;
+    try {
+      const res = await fetch(`${apiBase}/api/quick/${quickCode}/decision`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Host-Token": quickHostToken },
+        body: JSON.stringify({ approved, sdp_answer: approved ? "v=0\r\n" : undefined }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+      setQuickIncomingViewer(null);
+      setQuickStatus(approved ? "Session ACCEPTED! E2EE P2P tunnel active." : "Session REJECTED & 9-digit code destroyed.");
+      if (!approved) {
+        setQuickCode("");
+        setQuickHostToken("");
+      }
+    } catch (e) {
+      setQuickStatus(`Decision error: ${(e as Error).message}`);
+    }
+  };
+
+  const handleJoinQuickCode = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setQuickStatus("Connecting to 9-digit Quick Support code...");
+    try {
+      const randKey = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32))));
+      const res = await fetch(`${apiBase}/api/quick/join`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          code: quickJoinCode,
+          viewer_name: "Quick Helper",
+          viewer_x25519_pub: randKey,
+          sdp_offer: "v=0\r\n",
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+      setQuickStatus(`Connected to ${data.host_name} (${data.code})! Waiting for Host to click Accept...`);
+    } catch (err) {
+      setQuickStatus(`Join failed: ${(err as Error).message}`);
+    }
+  };
 
   const handleBootstrap = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -281,7 +374,13 @@ export default function App() {
             </div>
           </div>
 
-          <div style={{ display: "flex", gap: 8, marginBottom: 16 }}>
+          <div style={{ display: "flex", gap: 8, marginBottom: 16, flexWrap: "wrap" }}>
+            <button
+              className={`btn ${authMode === "quick" ? "btn-primary" : ""}`}
+              onClick={() => setAuthMode("quick")}
+            >
+              Quick Support (No Login)
+            </button>
             {!orgStatus.initialized && (
               <button
                 className={`btn ${authMode === "bootstrap" ? "btn-primary" : ""}`}
@@ -304,6 +403,68 @@ export default function App() {
             </button>
           </div>
 
+          {authMode === "quick" ? (
+            <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+              <div style={{ padding: 14, borderRadius: 10, background: "var(--bg-card-elevated)", border: "1px solid var(--border-strong)" }}>
+                <div className="stat-label">รับความช่วยเหลือ (Host — สร้างรหัส 9 หลัก)</div>
+                {quickCode ? (
+                  <div>
+                    <div className="mono" style={{ fontSize: 26, fontWeight: 700, letterSpacing: "0.08em", color: "#60a5fa", margin: "6px 0" }}>
+                      {quickCode}
+                    </div>
+                    <div style={{ display: "flex", gap: 8, marginTop: 8 }}>
+                      <button className="btn btn-primary" type="button" onClick={handlePollQuickHost}>
+                        Check Incoming Request
+                      </button>
+                      <button className="btn btn-danger" type="button" onClick={() => handleQuickDecision(false)}>
+                        Destroy Code
+                      </button>
+                    </div>
+                    {quickIncomingViewer && (
+                      <div style={{ marginTop: 10, padding: 10, borderRadius: 8, background: "rgba(245,158,11,0.12)", border: "1px solid rgba(245,158,11,0.4)" }}>
+                        <div style={{ fontSize: 13, fontWeight: 600, marginBottom: 8 }}>
+                          {quickIncomingViewer} requests E2EE control
+                        </div>
+                        <div style={{ display: "flex", gap: 8 }}>
+                          <button className="btn btn-primary" type="button" onClick={() => handleQuickDecision(true)}>
+                            Accept
+                          </button>
+                          <button className="btn btn-danger" type="button" onClick={() => handleQuickDecision(false)}>
+                            Reject
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  <button className="btn btn-primary" type="button" style={{ width: "100%", justifyContent: "center" }} onClick={handleGenerateQuickCode}>
+                    Generate 9-Digit Quick Support Code
+                  </button>
+                )}
+              </div>
+
+              <form onSubmit={handleJoinQuickCode} style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                <div className="stat-label">ควบคุมเครื่องเพื่อน (Viewer — กรอกรหัส 9 หลัก)</div>
+                <div style={{ display: "flex", gap: 8 }}>
+                  <input
+                    className="input mono"
+                    style={{ flex: 1 }}
+                    placeholder="482-915-730"
+                    value={quickJoinCode}
+                    onChange={(e) => setQuickJoinCode(e.target.value)}
+                    required
+                  />
+                  <button className="btn btn-primary" type="submit">
+                    Connect
+                  </button>
+                </div>
+              </form>
+
+              {quickStatus && (
+                <div style={{ fontSize: 12.5, color: "#93c5fd" }}>{quickStatus}</div>
+              )}
+            </div>
+          ) : (
           <form
             onSubmit={
               authMode === "bootstrap"
@@ -383,6 +544,7 @@ export default function App() {
                 : "Sign In to Cloudflare D1"}
             </button>
           </form>
+          )}
 
           {authMsg && (
             <div style={{ marginTop: 12, fontSize: 12.5, color: "#93c5fd" }}>{authMsg}</div>

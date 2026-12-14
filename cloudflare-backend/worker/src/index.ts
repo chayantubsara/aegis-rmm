@@ -12,6 +12,7 @@ import { securityHeadersMiddleware } from "./middleware";
 import { authRoutes } from "./routes/auth";
 import { companyRoutes } from "./routes/company";
 import { deviceRoutes } from "./routes/devices";
+import { quickRoutes } from "./routes/quick";
 import { sessionRoutes } from "./routes/session";
 import type { AppBindings } from "./types";
 
@@ -30,6 +31,8 @@ app.use(
       "X-Timestamp",
       "X-Nonce",
       "X-Signature",
+      "X-Host-Token",
+      "X-Viewer-Token",
     ],
     maxAge: 600,
   })
@@ -49,6 +52,7 @@ app.get("/health", (c) =>
 app.route("/api/auth", authRoutes);
 app.route("/api", companyRoutes);
 app.route("/api/devices", deviceRoutes);
+app.route("/api/quick", quickRoutes);
 app.route("/api/session", sessionRoutes);
 
 app.notFound((c) => c.json({ error: "Not Found" }, 404));
