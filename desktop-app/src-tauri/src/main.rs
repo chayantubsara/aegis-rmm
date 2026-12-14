@@ -1,3 +1,5 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 //! Aegis RMM Desktop Agent (Viewer & Host) — Tauri v2 Rust Backend
 //!
 //! Integrates:
@@ -130,9 +132,13 @@ pub fn protect_sensitive_window(hwnd: isize) -> Result<(), String> {
 
 fn main() {
     let state = DesktopAgentState::new();
-    let _service_cmd = windows_service_install_command("C:\\Program Files\\AegisRMM\\aegis-desktop.exe");
+    let _service_cmd =
+        windows_service_install_command("C:\\Program Files\\AegisRMM\\aegis-desktop.exe");
     let _monitors = capture::list_monitors();
     let _allowed = state.input_guard.is_remote_input_allowed();
-    state.end_session_and_zeroize();
-    println!("Aegis RMM Desktop Agent (Viewer & Host) ready.");
+
+    tauri::Builder::default()
+        .manage(state)
+        .run(tauri::generate_context!())
+        .expect("error while running Aegis RMM desktop application");
 }

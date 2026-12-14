@@ -9,9 +9,11 @@
 
 use super::{CryptoError, ProvisioningSecrets};
 use base64::{engine::general_purpose::STANDARD as B64, Engine};
+#[cfg(not(target_os = "android"))]
 use keyring::Entry;
 use zeroize::Zeroize;
 
+#[cfg(not(target_os = "android"))]
 const SERVICE_NAME: &str = "com.aegis.rmm.zerotrust";
 const KEY_MASTER_ROOT_SEED: &str = "master_root_ed25519_seed";
 const KEY_API_SIGNING_SECRET: &str = "cloudflare_api_signing_secret";
@@ -27,6 +29,7 @@ pub trait SecureKeystore: Send + Sync {
 /// Desktop implementation backed by OS Keychain / Windows Credential Manager / Secret Service.
 pub struct OsKeystore;
 
+#[cfg(not(target_os = "android"))]
 impl SecureKeystore for OsKeystore {
     fn set_secret(&self, account: &str, secret_b64: &str) -> Result<(), CryptoError> {
         let entry = Entry::new(SERVICE_NAME, account)
@@ -50,6 +53,27 @@ impl SecureKeystore for OsKeystore {
         entry
             .delete_credential()
             .map_err(|e| CryptoError::Keystore(e.to_string()))
+    }
+}
+
+#[cfg(target_os = "android")]
+impl SecureKeystore for OsKeystore {
+    fn set_secret(&self, _account: &str, _secret_b64: &str) -> Result<(), CryptoError> {
+        Err(CryptoError::Keystore(
+            "Use AndroidKeystoreVault on Android".into(),
+        ))
+    }
+
+    fn get_secret(&self, _account: &str) -> Result<String, CryptoError> {
+        Err(CryptoError::Keystore(
+            "Use AndroidKeystoreVault on Android".into(),
+        ))
+    }
+
+    fn delete_secret(&self, _account: &str) -> Result<(), CryptoError> {
+        Err(CryptoError::Keystore(
+            "Use AndroidKeystoreVault on Android".into(),
+        ))
     }
 }
 
