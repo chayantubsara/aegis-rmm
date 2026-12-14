@@ -33,12 +33,15 @@ jobs:
         with:
           name: admin-dashboard-pages-dist
           path: admin-dashboard/dist
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
       - uses: dtolnay/rust-toolchain@stable
-      - name: Install Tauri CLI v2 & Build NSIS EXE
+      - uses: swatinem/rust-cache@v2
+      - name: Build Tauri v2 NSIS EXE
         working-directory: desktop-app
         run: |
-          cargo install tauri-cli --version "^2.0" --locked
-          cargo tauri build --bundles nsis
+          npx --yes @tauri-apps/cli@2 build --bundles nsis
       - uses: actions/upload-artifact@v4
         with:
           name: Aegis-RMM-Windows-EXE
@@ -52,24 +55,33 @@ jobs:
         with:
           distribution: temurin
           java-version: 17
-      - uses: android-actions/setup-android@v3
-      - name: Configure Android NDK
+      - name: Configure pre-installed Android SDK & NDK
         run: |
+          SDK_ROOT="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          echo "ANDROID_HOME=$SDK_ROOT" >> $GITHUB_ENV
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> $GITHUB_ENV
           if [ -n "${ANDROID_NDK_LATEST_HOME:-}" ]; then
             echo "ANDROID_NDK_HOME=$ANDROID_NDK_LATEST_HOME" >> $GITHUB_ENV
           elif [ -n "${ANDROID_NDK_ROOT:-}" ]; then
             echo "ANDROID_NDK_HOME=$ANDROID_NDK_ROOT" >> $GITHUB_ENV
           else
-            yes | sdkmanager --install "ndk;26.3.11579264"
-            echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/26.3.11579264" >> $GITHUB_ENV
+            NDK_DIR=$(ls -d "$SDK_ROOT"/ndk/* 2>/dev/null | sort -V | tail -n 1 || true)
+            if [ -n "$NDK_DIR" ]; then
+              echo "ANDROID_NDK_HOME=$NDK_DIR" >> $GITHUB_ENV
+            fi
+          fi
+          SDKMGR=$(find "$SDK_ROOT/cmdline-tools" -name sdkmanager 2>/dev/null | head -n 1 || true)
+          if [ -n "$SDKMGR" ]; then
+            yes | "$SDKMGR" --licenses >/dev/null 2>&1 || true
           fi
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-linux-android,armv7-linux-androideabi
-      - name: Install cargo-ndk & Build libaegis_core.so
+      - uses: taiki-e/install-action@cargo-ndk
+      - uses: swatinem/rust-cache@v2
+      - name: Build libaegis_core.so with cargo-ndk
         working-directory: core-rust
         run: |
-          cargo install cargo-ndk --locked
           cargo ndk -t arm64-v8a -t armeabi-v7a -o ../mobile-android/kotlin-plugin/src/main/jniLibs build --release
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
