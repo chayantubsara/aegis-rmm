@@ -1,0 +1,16 @@
+{
+  "name": "aegis-rmm-monorepo",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Zero-Trust, 100% Serverless Cross-Platform Remote Desktop & RMM (BYOC Cloudflare)",
+  "workspaces": [
+    "cloudflare-backend",
+    "desktop-app"
+  ],
+  "scripts": {
+    "provision": "npm --workspace=cloudflare-backend run provision",
+    "worker:dev": "npm --workspace=cloudflare-backend run dev",
+    "worker:deploy": "npm --workspace=cloudflare-backend run deploy",
+    "rust:check": "cargo check --workspace"
+  }
+}

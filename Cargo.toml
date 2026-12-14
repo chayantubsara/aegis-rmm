@@ -1,0 +1,36 @@
+[workspace]
+resolver = "2"
+members = [
+    "core-rust",
+    "desktop-app/src-tauri",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+authors = ["Aegis RMM Security Architecture Team"]
+
+[workspace.dependencies]
+# Cryptography & Memory Hygiene (Zero-Trust E2EE)
+ed25519-dalek = { version = "2.1", features = ["rand_core", "zeroize"] }
+x25519-dalek = { version = "2.0", features = ["static_secrets", "zeroize"] }
+chacha20poly1305 = { version = "0.10", features = ["std"] }
+ring = "0.17"
+rand = "0.8"
+zeroize = { version = "1.8", features = ["derive"] }
+sha2 = "0.10"
+base64 = "0.22"
+hex = "0.4"
+
+# OS Secure Keystore (macOS Keychain, Windows Credential Manager, Linux Secret Service)
+keyring = "3.6"
+
+# Async Runtime & HTTP Client (Cloudflare REST API)
+tokio = { version = "1.41", features = ["full"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+thiserror = "2.0"
+uuid = { version = "1.11", features = ["v4", "serde"] }
+tracing = "0.1"

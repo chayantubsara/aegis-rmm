@@ -1,0 +1,15 @@
+{
+  "version": "0.1.0",
+  "updated_at": "2026-12-14T06:58:00Z",
+  "r2_bucket": "aegis-rmm-releases",
+  "windows": {
+    "file": "Aegis-RMM-Setup.exe",
+    "status": "pending_binary_upload",
+    "size_mb": null
+  },
+  "android": {
+    "file": "Aegis-RMM-Android.apk",
+    "status": "pending_binary_upload",
+    "size_mb": null
+  }
+}

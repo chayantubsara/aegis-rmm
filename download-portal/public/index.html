@@ -1,0 +1,166 @@
+<!doctype html>
+<html lang="th">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Aegis RMM — Download Zero-Trust Remote Desktop</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+Thai:wght@400;500;600;700&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <header class="navbar">
+      <div class="container nav-inner">
+        <div class="brand">
+          <div class="brand-logo">A</div>
+          <div>
+            <div class="brand-name">Aegis RMM</div>
+            <div class="brand-tag">Zero-Trust · E2EE · BYOC Cloudflare</div>
+          </div>
+        </div>
+        <div class="nav-actions">
+          <span class="pill-badge"><span class="pulse"></span> R2 Global Edge Mirror</span>
+          <a href="#verify" class="nav-link">SHA-256 Verify</a>
+          <a href="#guide" class="nav-link">Install Guide</a>
+          <a href="https://aegis-rmm-admin.pages.dev" class="btn btn-primary" style="padding: 6px 13px; font-size: 13px;">Admin Console →</a>
+        </div>
+      </div>
+    </header>
+
+    <main class="container">
+      <section class="hero">
+        <div class="hero-kicker">RELEASE v0.1.0 · SERVERLESS ZERO-TRUST RMM</div>
+        <h1>ดาวน์โหลด Aegis RMM<br />สำหรับ Windows และ Android</h1>
+        <p class="hero-sub">
+          ระบบควบคุมระยะไกลแบบ End-to-End Encrypted (X25519 + Ed25519 + ChaCha20-Poly1305)
+          พร้อม 1-Click Cloudflare Setup Wizard และระบบยืนยันตัวตนด้วย Visual Emoji Code
+        </p>
+        <div class="detected-bar" id="detected-bar">
+          <span id="detected-text">กำลังตรวจสอบระบบปฏิบัติการของคุณ...</span>
+          <a id="primary-download-btn" href="/download/Aegis-RMM-Setup.exe" class="btn btn-primary">
+            ดาวน์โหลดเวอร์ชันที่แนะนำ
+          </a>
+        </div>
+      </section>
+
+      <section class="os-grid" aria-label="Platform Downloads">
+        <!-- Windows Card -->
+        <article class="os-card" id="card-windows">
+          <div class="os-card-head">
+            <div class="os-icon win">WIN</div>
+            <div>
+              <h2>Windows Desktop</h2>
+              <p class="os-sub">Windows 10 / 11 (x64) · Viewer &amp; Host Service</p>
+            </div>
+            <span class="version-chip mono">v0.1.0</span>
+          </div>
+
+          <ul class="feature-list">
+            <li>รัน Host Agent เป็น Windows Service (<code>NT AUTHORITY\SYSTEM</code>) ควบคุม UAC ได้จริง</li>
+            <li>ป้องกันดักจับหน้าจอล็อกอินด้วย <code>WDA_EXCLUDEFROMCAPTURE</code></li>
+            <li>เก็บกุญแจลับใน Windows Credential Manager (DPAPI) + Zeroize RAM</li>
+            <li>รองรับ Multi-Monitor (<code>xcap</code>), Chunked E2EE File Transfer และ Remote Print</li>
+          </ul>
+
+          <div class="meta-row mono">
+            <span>Package: NSIS Installer (.exe)</span>
+            <span id="win-size">Hosted on Cloudflare R2</span>
+          </div>
+
+          <div class="card-actions">
+            <a href="/download/Aegis-RMM-Setup.exe" class="btn btn-primary full">
+              ดาวน์โหลด Aegis-RMM-Setup.exe
+            </a>
+            <a href="/download/Aegis-RMM-Setup.exe.sha256" class="btn btn-ghost mono" target="_blank">
+              .sha256
+            </a>
+          </div>
+        </article>
+
+        <!-- Android Card -->
+        <article class="os-card" id="card-android">
+          <div class="os-card-head">
+            <div class="os-icon apk">APK</div>
+            <div>
+              <h2>Android Mobile</h2>
+              <p class="os-sub">Android 8.0+ (arm64-v8a / armeabi-v7a) · Viewer &amp; Host</p>
+            </div>
+            <span class="version-chip mono">v0.1.0</span>
+          </div>
+
+          <ul class="feature-list">
+            <li>เก็บ Ed25519 Private Key ใน Android Keystore (StrongBox / TEE)</li>
+            <li>ป้องกันแคปหน้าจอด้วย <code>FLAG_SECURE</code> และ TLS Certificate Pinning</li>
+            <li>โหมด Host ใช้ MediaProjection + AccessibilityService พร้อมปุ่ม Kill Switch</li>
+            <li>หยุดควบคุมอัตโนมัติทันทีเมื่อเปิดแอปธนาคารหรือช่องกรอกรหัสผ่าน</li>
+          </ul>
+
+          <div class="meta-row mono">
+            <span>Package: Signed Release (.apk)</span>
+            <span id="apk-size">Hosted on Cloudflare R2</span>
+          </div>
+
+          <div class="card-actions">
+            <a href="/download/Aegis-RMM-Android.apk" class="btn btn-primary full">
+              ดาวน์โหลด Aegis-RMM-Android.apk
+            </a>
+            <a href="/download/Aegis-RMM-Android.apk.sha256" class="btn btn-ghost mono" target="_blank">
+              .sha256
+            </a>
+          </div>
+        </article>
+      </section>
+
+      <section class="verify-panel" id="verify">
+        <div class="panel-head">
+          <h3>ตรวจสอบความถูกต้องของไฟล์ (SHA-256 Checksum)</h3>
+          <span class="mono muted">Served directly from Cloudflare R2</span>
+        </div>
+        <div class="checksum-grid">
+          <div class="checksum-box">
+            <div class="checksum-label">Windows PowerShell Verification</div>
+            <pre class="mono code-block">Get-FileHash .\Aegis-RMM-Setup.exe -Algorithm SHA256</pre>
+          </div>
+          <div class="checksum-box">
+            <div class="checksum-label">macOS / Linux / Android Termux Verification</div>
+            <pre class="mono code-block">sha256sum Aegis-RMM-Android.apk</pre>
+          </div>
+        </div>
+      </section>
+
+      <section class="guide-panel" id="guide">
+        <h3>ขั้นตอนติดตั้งอย่างรวดเร็ว</h3>
+        <div class="steps-grid">
+          <div class="step-card">
+            <div class="step-num mono">01</div>
+            <h4>ติดตั้งแอปบนเครื่อง</h4>
+            <p>รัน <code>Aegis-RMM-Setup.exe</code> บน Windows หรือเปิด <code>Aegis-RMM-Android.apk</code> บน Android</p>
+          </div>
+          <div class="step-card">
+            <div class="step-num mono">02</div>
+            <h4>เชื่อม Cloudflare 1-Click</h4>
+            <p>ใส่ Scoped API Token (D1, Workers, Pages) ระบบจะสร้างโครงสร้าง BYOC และเก็บกุญแจลง OS Keystore อัตโนมัติ</p>
+          </div>
+          <div class="step-card">
+            <div class="step-num mono">03</div>
+            <h4>ยืนยัน Emoji Code แล้วเริ่มใช้งาน</h4>
+            <p>เทียบ Visual Code 6 หลัก + Emoji 4 ตัวระหว่างสองเครื่องเพื่อยืนยันว่าไม่มี MitM ก่อนควบคุม</p>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="footer">
+      <div class="container footer-inner">
+        <span>Aegis RMM · Zero-Trust End-to-End Encrypted Remote Desktop</span>
+        <span class="mono muted">Powered by Cloudflare Pages + R2</span>
+      </div>
+    </footer>
+
+    <script src="/app.js"></script>
+  </body>
+</html>

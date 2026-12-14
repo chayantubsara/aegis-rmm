@@ -1,0 +1,19 @@
+[package]
+name = "aegis-desktop"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+aegis-core = { path = "../../core-rust" }
+tokio.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+hex.workspace = true
+uuid.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+xcap = "0.0.14"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }

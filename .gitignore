@@ -1,0 +1,24 @@
+# Rust
+/target
+**/*.rs.bk
+Cargo.lock
+
+# Node / Cloudflare
+node_modules/
+.wrangler/
+dist/
+build/
+
+# Generated secrets & local configs (NEVER commit plaintext secrets)
+.env
+.env.*
+wrangler.toml
+*.pem
+*.key
+*.p12
+
+# OS / IDE
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
