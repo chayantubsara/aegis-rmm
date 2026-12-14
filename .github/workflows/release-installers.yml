@@ -77,11 +77,11 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-linux-android,armv7-linux-androideabi
-      - uses: taiki-e/install-action@cargo-ndk
       - uses: swatinem/rust-cache@v2
-      - name: Build libaegis_core.so with cargo-ndk
+      - name: Install cargo-ndk & Build libaegis_core.so
         working-directory: core-rust
         run: |
+          cargo install cargo-ndk --locked
           cargo ndk -t arm64-v8a -t armeabi-v7a -o ../mobile-android/kotlin-plugin/src/main/jniLibs build --release
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
